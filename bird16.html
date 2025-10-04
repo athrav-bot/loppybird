@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Loppy Bird — Powerups Edition</title>
+<style>
+  :root{
+    --title-color: #ffd700;
+    --ui-bg: rgba(255,255,255,0.9);
+  }
+  body{
+    margin:0;
+    overflow:hidden;
+    background:#87ceeb;
+    font-family: "Poppins", sans-serif;
+  }
+
+  /* Top centered title (always visible) */
+  h1 {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 64px;
+    color: var(--title-color);
+    text-shadow: 3px 3px 6px rgba(0,0,0,0.6);
+    z-index: 30;
+    margin: 0;
+    pointer-events: none;
+  }
+
+  /* Pause button */
+  #pauseBtn {
+    position: absolute;
+    top: 18px;
+    left: 18px;
+    z-index: 30;
+    background:#ff7043;
+    color:white;
+    border:none;
+    padding:10px 14px;
+    border-radius:10px;
+    cursor:pointer;
+    font-weight:700;
+    display:none; /* appears only when game first starts */
+  }
+
+  /* Score & best */
+  .stat {
+    position: absolute;
+    right:18px;
+    z-index: 30;
+    color:#fff;
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.6);
+    font-weight:700;
+  }
+  #score { top:76px; font-size:28px; }
+  #best { top:116px; font-size:22px; }
+
+  /* One-time menu */
+  #menu {
+    position:absolute;
+    top:50%;
+    left:50%;
+    transform: translate(-50%,-50%);
+    background: var(--ui-bg);
+    padding:28px 40px;
+    border-radius:14px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+    z-index:40;
+    text-align:center;
+  }
+  #menu h2 { margin:0 0 12px 0; font-size:26px; color:#222; }
+  .modeBtn {
+    display:inline-block;
+    margin:10px;
+    padding:12px 26px;
+    font-size:18px;
+    border-radius:10px;
+    border:none;
+    cursor:pointer;
+    background:#00bcd4;
+    color:#fff;
+    font-weight:700;
+  }
+
+  /* Canvas */
+  canvas{ display:block; }
+
+  /* Visual indicators for powerups (HUD icons) */
+  #powerHUD {
+    position:absolute;
+    left:18px;
+    top:76px;
+    z-index:30;
+    color:#fff;
+    font-weight:700;
+  }
+  .hud-item { margin-bottom:8px; font-size:14px; display:flex; align-items:center; gap:8px; }
+
+  /* small dot icons */
+  .icon {
+    width:18px; height:18px; border-radius:50%;
+    box-shadow:0 1px 3px rgba(0,0,0,0.4);
+  }
+  .icon-shield { background: linear-gradient(135deg,#4fc3f7,#0288d1); }
+  .icon-double { background: linear-gradient(135deg,#ffd54f,#ffb300); }
+</style>
+</head>
+<body>
+
+<h1>Loppy Bird</h1>
+<button id="pauseBtn">⏸ Pause</button>
+
+<div id="menu">
+  <h2>Choose difficulty</h2>
+  <button id="easy" class="modeBtn">Easy Mode</button>
+  <button id="hard" class="modeBtn">Hard Mode</button>
+</div>
+
+<div id="powerHUD">
+  <div class="hud-item"><span class="icon icon-shield"></span>Shield: <span id="shieldTime">0s</span></div>
+  <div class="hud-item"><span class="icon icon-double"></span>Double: <span id="doubleTime">0s</span></div>
+</div>
+
+<div id="score" class="stat">Score: 0</div>
+<div id="best" class="stat" style="right:18px">Best: 0</div>
+
+<canvas id="game"></canvas>
+
+<script>
+/* Loppy Bird v8 — Powerups edition
+   - Shield: blue ring (3s invincible)
+   - Double-score: gold star (5s double)
+   - Spawns: regular stars (+5), powerups rarer
+   - Easy/Hard menu shown once only
+   - Pause/Resume, Best score (localStorage), moving skyline
+*/
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W = canvas.width = window.innerWidth;
+let H = canvas.height = window.innerHeight;
+
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const menu = document.getElementById('menu');
+const pauseBtn = document.getElementById('pauseBtn');
+const shieldTimeEl = document.getElementById('shieldTime');
+const doubleTimeEl = document.getElementById('doubleTime');
+
+let bestScore = parseInt(localStorage.getItem('loppy_best') || "0", 10);
+bestEl.textContent = "Best: " + bestScore;
+
+let mode = 'easy';
+let firstStart = true;
+let running = false;
+let paused = false;
+let allowRestart = false;
+
+/* bird */
+let bird = {
+  x: Math.round(W * 0.18),
+  y: H/2,
+  radius: 17 * 1.10, // increased 10% earlier, keep final (approx 18.7)
+  vy: 0,
+  gravity: 0.35,
+  lift: -8,
+  color: '#fdd835'
+};
+
+/* world */
+let pipes = [];         // pipe pairs
+let stars = [];         // small +5 stars
+let powerups = [];      // powerups: {x,y,type} type: 'shield' or 'double'
+let frame = 0;
+let score = 0;
+let speed = 2.5;
+let gap = 160;
+let bgX = 0;
+
+/* powerup state */
+let shieldActive = false;
+let shieldTimer = 0; // seconds remaining
+let doubleActive = false;
+let doubleTimer = 0;
+
+const SHIELD_DURATION = 3.0;   // seconds
+const DOUBLE_DURATION = 5.0;   // seconds
+
+/* spawn timings (frames) — tuned */
+const PIPE_SPAWN_FRAMES = 90;
+const STAR_SPAWN_CHANCE = 0.4; // 40% spawn small star at pipe
+const POWERUP_SPAWN_CHANCE = 0.06; // ~6% when pipe spawns
+// ensure both not too frequent
+
+/* helpers */
+function rand(min, max){ return Math.random()*(max-min)+min; }
+function now(){ return performance.now(); }
+
+/* configure difficulty on first menu click only */
+function startGame(selectedMode){
+  mode = selectedMode;
+  if(mode === 'hard'){ speed = 4.0; gap = 130; bird.gravity = 0.4; bird.lift = -9; }
+  else { speed = 2.5; gap = 160; bird.gravity = 0.35; bird.lift = -8; }
+
+  if(firstStart){
+    menu.style.display = 'none';
+    firstStart = false;
+  }
+  resetWorld();
+  running = true;
+  paused = false;
+  allowRestart = false;
+  pauseBtn.style.display = 'block';
+  pauseBtn.textContent = '⏸ Pause';
+  requestAnimationFrame(loop);
+}
+
+/* reset world (not clearing menu visibility flag) */
+function resetWorld(){
+  bird.y = H/2;
+  bird.vy = 0;
+  pipes = [];
+  stars = [];
+  powerups = [];
+  frame = 0;
+  score = 0;
+  shieldActive = false; shieldTimer = 0;
+  doubleActive = false; doubleTimer = 0;
+  scoreEl.textContent = 'Score: 0';
+  shieldTimeEl.textContent = '0s';
+  doubleTimeEl.textContent = '0s';
+}
+
+/* drawing background — moving skyline */
+function drawBackground(){
+  // sky
+  ctx.fillStyle = '#87ceeb';
+  ctx.fillRect(0,0,W,H);
+
+  // buildings strip
+  ctx.save();
+  ctx.translate(- (bgX % 80), 0);
+  ctx.fillStyle = '#4a90e2';
+  for(let i= -1; i < Math.ceil(W/80)+2; i++){
+    let bx = i*80;
+    // varying heights
+    let h = 100 + Math.floor( Math.abs(Math.sin((i+10)/3) ) * 80 );
+    ctx.fillRect(bx, H - h, 60, h);
+  }
+  ctx.restore();
+
+  bgX += speed/4; // slow parallax
+}
+
+/* draw bird with optional shield ring / double glow */
+function drawBird(){
+  // double glow (if active) — gold halo
+  if(doubleActive){
+    ctx.beginPath();
+    ctx.arc(bird.x, bird.y, bird.radius*1.8, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,215,64,0.12)';
+    ctx.fill();
+  }
+
+  // bird body
+  ctx.beginPath();
+  ctx.arc(bird.x, bird.y, bird.radius, 0, Math.PI*2);
+  ctx.fillStyle = bird.color;
+  ctx.fill();
+
+  // shield ring (blue) if active
+  if(shieldActive){
+    ctx.beginPath();
+    ctx.arc(bird.x, bird.y, bird.radius + 8, 0, Math.PI*2);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(79,195,247,0.95)'; // blue ring
+    ctx.stroke();
+  }
+}
+
+/* draw pipes */
+function drawPipes(){
+  ctx.fillStyle = '#2e7d32';
+  for(let p of pipes){
+    ctx.fillRect(p.x, 0, p.width, p.top);
+    ctx.fillRect(p.x, p.bottom, p.width, H - p.bottom);
+  }
+}
+
+/* small gold stars that give +5 */
+function drawStars(){
+  ctx.fillStyle = '#ffd54f';
+  for(let s of stars){
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 7, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+/* powerup pickups (different visuals) */
+function drawPowerups(){
+  for(let pu of powerups){
+    if(pu.type === 'shield'){
+      // small blue orb
+      ctx.beginPath();
+      ctx.arc(pu.x, pu.y, 10, 0, Math.PI*2);
+      ctx.fillStyle = '#4fc3f7';
+      ctx.fill();
+      // ring
+      ctx.beginPath();
+      ctx.arc(pu.x, pu.y, 16, 0, Math.PI*2);
+      ctx.strokeStyle = 'rgba(79,195,247,0.6)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if(pu.type === 'double'){
+      // gold star look (simple circle with sparkle)
+      ctx.beginPath();
+      ctx.arc(pu.x, pu.y, 10, 0, Math.PI*2);
+      ctx.fillStyle = '#ffd54f';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(pu.x - 12, pu.y);
+      ctx.lineTo(pu.x + 12, pu.y);
+      ctx.strokeStyle = '#ffb300';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+}
+
+/* update physics */
+function update(delta){
+  // bird physics
+  bird.vy += bird.gravity;
+  bird.y += bird.vy;
+
+  // spawn pipes & occasional stars/powerups
+  if(frame % PIPE_SPAWN_FRAMES === 0){
+    let top = rand(20, H/2);
+    let bottom = top + gap;
+    pipes.push({ x: W, width: 64, top, bottom });
+
+    // small star spawn
+    if(Math.random() < STAR_SPAWN_CHANCE){
+      stars.push({ x: W + 100, y: (top + bottom)/2 });
+    }
+    // rare powerup spawn
+    if(Math.random() < POWERUP_SPAWN_CHANCE){
+      // random type weighted: shield 60%, double 40%
+      let t = Math.random() < 0.6 ? 'shield' : 'double';
+      powerups.push({ x: W + 160, y: (top + bottom)/2, type: t });
+    }
+  }
+
+  // move pipes, stars, powerups
+  for(let p of pipes) p.x -= speed;
+  for(let s of stars) s.x -= speed;
+  for(let pu of powerups) pu.x -= speed;
+
+  // remove offscreen and scoring
+  if(pipes.length && pipes[0].x + pipes[0].width < 0){
+    pipes.shift();
+    // scoring counted when a pipe fully passes the bird's x
+    score += doubleActive ? 2 : 1; // double-score effect
+  }
+
+  stars = stars.filter(s => s.x > -50);
+  powerups = powerups.filter(pu => pu.x > -80);
+
+  // collision detection with pipes (unless shield active)
+  for(let p of pipes){
+    if(bird.x + bird.radius > p.x &&
+       bird.x - bird.radius < p.x + p.width &&
+       (bird.y - bird.radius < p.top || bird.y + bird.radius > p.bottom)
+      ){
+      if(!shieldActive){ gameOver(); return; }
+      // if shield active, ignore collision
+    }
+  }
+
+  // stars pickup (+5)
+  for(let i = stars.length - 1; i >= 0; i--){
+    const s = stars[i];
+    let dx = bird.x - s.x, dy = bird.y - s.y;
+    if(Math.hypot(dx,dy) < bird.radius + 8){
+      score += 5 * (doubleActive ? 2 : 1);
+      stars.splice(i,1);
+    }
+  }
+
+  // powerup pickup
+  for(let i = powerups.length - 1; i >= 0; i--){
+    const pu = powerups[i];
+    let dx = bird.x - pu.x, dy = bird.y - pu.y;
+    if(Math.hypot(dx,dy) < bird.radius + 12){
+      if(pu.type === 'shield'){
+        shieldActive = true;
+        shieldTimer = SHIELD_DURATION;
+      } else if(pu.type === 'double'){
+        doubleActive = true;
+        doubleTimer = DOUBLE_DURATION;
+      }
+      powerups.splice(i,1);
+    }
+  }
+
+  // bird bounds
+  if(bird.y + bird.radius > H) { gameOver(); return; }
+  if(bird.y - bird.radius < 0){ bird.y = bird.radius; bird.vy = 0; }
+
+  // update timers (per frame -> seconds)
+  if(shieldActive){
+    shieldTimer -= delta/1000;
+    if(shieldTimer <= 0){ shieldActive = false; shieldTimer = 0; }
+  }
+  if(doubleActive){
+    doubleTimer -= delta/1000;
+    if(doubleTimer <= 0){ doubleActive = false; doubleTimer = 0; }
+  }
+
+  // update HUD strings
+  shieldTimeEl.textContent = Math.ceil(shieldTimer) + 's';
+  doubleTimeEl.textContent = Math.ceil(doubleTimer) + 's';
+
+  // update score UI
+  scoreEl.textContent = 'Score: ' + score;
+}
+
+/* game over handler */
+function gameOver(){
+  running = false;
+  allowRestart = true;
+  pauseBtn.style.display = 'none';
+
+  // save best
+  if(score > bestScore){
+    bestScore = score;
+    localStorage.setItem('loppy_best', String(bestScore));
+    bestEl.textContent = 'Best: ' + bestScore;
+  }
+}
+
+/* render everything once per frame */
+let lastT = performance.now();
+function loop(t){
+  if(!running) return;
+  if(paused){ lastT = t; requestAnimationFrame(loop); return; }
+
+  const delta = t - lastT;
+  lastT = t;
+
+  frame++;
+  // draw
+  ctx.clearRect(0,0,W,H);
+  drawBackground();
+  drawPipes();
+  drawStars();
+  drawPowerups();
+  drawBird();
+
+  // update after drawing (so visuals show before instant pickups)
+  update(delta);
+
+  requestAnimationFrame(loop);
+}
+
+/* input */
+window.addEventListener('keydown', (e) => {
+  if(e.code === 'Space' || e.code === 'ArrowUp'){
+    if(running && !paused) bird.vy = bird.lift;
+    else if(!running && allowRestart){ // restart by key
+      resetWorld(); running = true; allowRestart = false; paused = false; pauseBtn.style.display='block'; requestAnimationFrame(loop);
+    }
+  }
+});
+window.addEventListener('click', (e) => {
+  // left click to flap in-game; if game over and allowRestart -> restart
+  if(running && !paused){
+    bird.vy = bird.lift;
+  } else if(!running && allowRestart){
+    resetWorld(); running = true; allowRestart = false; paused = false; pauseBtn.style.display='block'; requestAnimationFrame(loop);
+  }
+});
+
+/* pause button */
+pauseBtn.addEventListener('click', () => {
+  if(!running) return;
+  paused = !paused;
+  if(paused){
+    pauseBtn.textContent = '▶ Resume';
+    // darken screen overlay
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(0,0,W,H);
+  } else {
+    pauseBtn.textContent = '⏸ Pause';
+    lastT = performance.now();
+    requestAnimationFrame(loop);
+  }
+});
+
+/* menu */
+document.getElementById('easy').addEventListener('click', () => { running=false; startGame('easy'); });
+document.getElementById('hard').addEventListener('click', () => { running=false; startGame('hard'); });
+
+/* window resize */
+window.addEventListener('resize', () => {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+});
+
+/* start/launch helpers */
+function launchInitial(){
+  // menu shows; nothing else until player picks difficulty
+  running = false;
+}
+launchInitial();
+
+</script>
+</body>
+</html>
